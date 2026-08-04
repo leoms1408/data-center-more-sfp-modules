@@ -91,14 +91,38 @@ namespace MoreSFPModules
                 return false;
             }
 
+            // SpawnPhysicalItem returns System.Nullable<int>. Il2Cpp boxes a
+            // nullable as either null or the bare value, so the wrapper's HasValue
+            // can read garbage (typically false) even though the spawn succeeded.
+            // Track the shop's uid counter around the call to recover the real uid.
+            int uidCounterBefore = shop.uniqueID;
             var spawnedUID = shop.SpawnPhysicalItem(prefab, price, itemType);
-            if (!spawnedUID.HasValue)
+            int uidCounterAfter = shop.uniqueID;
+
+            int uid = -1;
+            if (spawnedUID != null && spawnedUID.HasValue)
             {
-                MelonLogger.Error($"SpawnPhysicalItem failed for custom itemID={itemID}.");
-                return false;
+                uid = spawnedUID.Value;
+            }
+            else if (uidCounterAfter != uidCounterBefore && shop.spawnedItems != null)
+            {
+                // Counter advanced → the game did spawn something. The new uid lies
+                // in [before, after]; older uids are all below that range.
+                for (int c = uidCounterBefore; c <= uidCounterAfter && c - uidCounterBefore < 8; c++)
+                {
+                    if (shop.spawnedItems.ContainsKey(c)) { uid = c; break; }
+                }
+
+                if (uid >= 0)
+                    MelonLogger.Msg($"Recovered uid={uid} via uid counter " +
+                                    $"(Nullable return reported HasValue=false).");
             }
 
-            int uid = spawnedUID.Value;
+            if (uid < 0)
+            {
+                LogSpawnFailure(shop, itemID, prefab, uidCounterBefore, uidCounterAfter);
+                return false;
+            }
             var existingCartItem = FindExistingCartItem(shop, itemID, itemType);
             if (existingCartItem != null)
             {
@@ -128,6 +152,34 @@ namespace MoreSFPModules
             MelonLogger.Msg($"Custom cart item created: itemID={itemID}, uid={uid}, " +
                             $"quantity={cartItem.Quantity}");
             return true;
+        }
+
+        private static void LogSpawnFailure(ComputerShop shop, int itemID, GameObject prefab,
+                                            int counterBefore, int counterAfter)
+        {
+            var spawns = shop.transformProductItemsSpawns;
+            var inUse = shop.itemsSpawnsInUse;
+
+            string inUseStr = "null";
+            if (inUse != null)
+            {
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < inUse.Length; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(inUse[i]);
+                }
+                inUseStr = sb.ToString();
+            }
+
+            MelonLogger.Error(
+                $"SpawnPhysicalItem failed for custom itemID={itemID}: " +
+                $"uidCounter {counterBefore}->{counterAfter}, " +
+                $"spawnPoints={(spawns != null ? spawns.Length.ToString() : "null")}, " +
+                $"spawnsInUse=[{inUseStr}], " +
+                $"spawnedItems={(shop.spawnedItems != null ? shop.spawnedItems.Count.ToString() : "null")}, " +
+                $"prefab='{prefab.name}' activeSelf={prefab.activeSelf} " +
+                $"activeInHierarchy={prefab.activeInHierarchy}");
         }
 
         private static ShopCartItem FindExistingCartItem(ComputerShop shop, int itemID,
@@ -285,6 +337,90 @@ namespace MoreSFPModules
                 }
             }
         }
+    }
+
+    // =========================================================================
+    // Patches: SFPBox.InteractOnHover / InteractOnClick (Prefix + Postfix)
+    // Putting a module back into a box is gated by a direct
+    // "module.sfpType == box.sfpBoxType" comparison somewhere inside the
+    // interact path — it does NOT go through CanAcceptSFP. Vanilla boxes never
+    // notice because both values are identical there; our boxes use
+    // sfpBoxType == prefabID while modules keep the vanilla sfpType.
+    // While the player holds a module whose speed matches this custom box,
+    // temporarily lower sfpBoxType to the vanilla module type so every internal
+    // comparison passes, then restore it right after the call. Non-matching
+    // modules (vanilla or different speed) skip the swap and stay rejected.
+    // =========================================================================
+    internal static class BoxInteractTypeSwap
+    {
+        internal static int Begin(SFPBox box)
+        {
+            if (!ModuleRegistry.TryGet(box.sfpBoxType, out var entry))
+                return int.MinValue;
+
+            var pm = PlayerManager.instance;
+            if (pm == null || (int)pm.objectInHand != 8) return int.MinValue;
+
+            var held = GetHeldModule(pm);
+            if (held == null) return int.MinValue;
+            if (!Mathf.Approximately(held.speed, entry.SpeedInternal)) return int.MinValue;
+
+            int original = box.sfpBoxType;
+            box.sfpBoxType = entry.ModuleSfpType;
+            return original;
+        }
+
+        internal static void End(SFPBox box, int original)
+        {
+            if (original != int.MinValue)
+                box.sfpBoxType = original;
+        }
+
+        private static SFPModule GetHeldModule(PlayerManager pm)
+        {
+            var arr = pm.objectInHandGO;
+            if (arr != null)
+            {
+                foreach (var go in arr)
+                {
+                    if (go == null || !go.activeInHierarchy) continue;
+                    var mod = go.GetComponent<SFPModule>();
+                    if (mod != null) return mod;
+                }
+            }
+
+            var handRoot = pm.objectInHandPositionGO;
+            if (handRoot != null)
+                return handRoot.GetComponentInChildren<SFPModule>();
+
+            return null;
+        }
+    }
+
+    [HarmonyPatch(typeof(SFPBox), nameof(SFPBox.InteractOnHover))]
+    internal static class PatchBoxInteractOnHover
+    {
+        private static void Prefix(SFPBox __instance, ref int __state)
+            => __state = BoxInteractTypeSwap.Begin(__instance);
+
+        private static void Postfix(SFPBox __instance, int __state)
+            => BoxInteractTypeSwap.End(__instance, __state);
+    }
+
+    [HarmonyPatch(typeof(SFPBox), nameof(SFPBox.InteractOnClick))]
+    internal static class PatchBoxInteractOnClick
+    {
+        private static void Prefix(SFPBox __instance, ref int __state)
+        {
+            __state = BoxInteractTypeSwap.Begin(__instance);
+            if (__state != int.MinValue)
+                MelonLogger.Msg($"Box click with matching custom module in hand: " +
+                                $"box '{__instance.gameObject.name}' temporarily typed " +
+                                $"{__instance.sfpBoxType} (was {__state}).");
+        }
+
+        private static void Postfix(SFPBox __instance, int __state)
+            => BoxInteractTypeSwap.End(__instance, __state);
     }
 
     // =========================================================================
