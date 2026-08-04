@@ -330,7 +330,7 @@ namespace MoreSFPModules
                 ? sourceItem.transform.parent.gameObject
                 : shopRoot;
 
-            var customRows = EnsureCustomSfpRows(shopRoot, sfpParent, ModuleList.All.Length);
+            var customRows = EnsureCustomSfpRows(shopRoot, sfpParent, ModuleList.All.Length * 2);
             if (customRows.Count < 0)
                 LoggerInstance.Warning("'HL Mods' not found — falling back to shopItemParent.");
 
@@ -341,6 +341,7 @@ namespace MoreSFPModules
 
             int addedSfpCount  = 0;
             int basePrice      = sourceItem.shopItemSO.price;
+            int buttonIndex    = 0;
 
             for (int i = 0; i < ModuleList.All.Length; i++)
             {
@@ -351,15 +352,20 @@ namespace MoreSFPModules
                 // 5x shop button (standard)
                 string label5 = BuildShopLabel("5x", def);
                 int price5    = (int)(basePrice * def.PriceMultiplier);
-                var rowParent = customRows.Count > 0
-                    ? customRows[Mathf.Min(i / 4, customRows.Count - 1)]
-                    : sfpParent;
-                var added5    = AddShopButton(computerShop, sourceItem, rowParent, prefabID,
+                var rowParent5 = RowForButton(customRows, sfpParent, buttonIndex++);
+                var added5    = AddShopButton(computerShop, sourceItem, rowParent5, prefabID,
                                               label5, price5, def.XpToUnlock, def.ShopGuid);
                 if (added5 != null) addedSfpCount++;
 
                 // 32x shop button — uses BULK_ID_BASE + i so GetPrefabForItem can
                 // distinguish this from the 5x item and return a pre-expanded 32-slot box.
+                string label32 = BuildShopLabel("32x", def);
+                int price32    = (int)(basePrice * def.PriceMultiplier * 32f / 5f);
+                var rowParent32 = RowForButton(customRows, sfpParent, buttonIndex++);
+                var added32    = AddShopButton(computerShop, sourceItem, rowParent32,
+                                               BULK_ID_BASE + i, label32, price32,
+                                               def.XpToUnlock, def.ShopGuid + "_32x");
+                if (added32 != null) addedSfpCount++;
             }
 
             EnsureBackplaneTopSpacer(computerShop, shopRoot, sfpParent, itemHeight);
@@ -369,6 +375,13 @@ namespace MoreSFPModules
             ExtendVerticalContainer(shopRoot, itemHeight, customRows.Count);
 
             RebuildShopLayout(shopRoot);
+        }
+
+        private static GameObject RowForButton(System.Collections.Generic.List<GameObject> rows,
+                                               GameObject fallback, int buttonIndex)
+        {
+            if (rows.Count == 0) return fallback;
+            return rows[Mathf.Min(buttonIndex / 4, rows.Count - 1)];
         }
 
         private static System.Collections.Generic.List<GameObject> EnsureCustomSfpRows(GameObject shopRoot,
