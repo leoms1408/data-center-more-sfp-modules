@@ -6,7 +6,7 @@ using UnityEngine.UI;
 using System.Collections;
 using System.Collections.Generic;
 
-[assembly: MelonInfo(typeof(MoreSFPModules.Core), "FasterQSFPModules", "1.0.11", "leoms1408")]
+[assembly: MelonInfo(typeof(MoreSFPModules.Core), "FasterQSFPModules", "1.0.12", "leoms1408")]
 [assembly: MelonGame("Waseku", "Data Center")]
 
 namespace MoreSFPModules
@@ -34,7 +34,6 @@ namespace MoreSFPModules
         // activeInHierarchy = false, so the game's UsableObject tracker ignores them.
         // Object.Instantiate still produces active clones from inactive-hierarchy objects.
         internal static GameObject TemplateHolder { get; private set; }
-        private static readonly Dictionary<int, int> ExtendedShopRowsByParent = new Dictionary<int, int>();
 
         // -----------------------------------------------------------------------
         // Scans vanilla sfpPrefabs to find the highest-speed module (QSFP+ 40G),
@@ -370,11 +369,87 @@ namespace MoreSFPModules
 
             EnsureBackplaneTopSpacer(computerShop, shopRoot, sfpParent, itemHeight);
 
-            // The HL Mods container has a fixed height — extend it so the ScrollRect
-            // can scroll far enough to reveal our newly added items.
-            ExtendVerticalContainer(shopRoot, itemHeight, customRows.Count);
-
             RebuildShopLayout(shopRoot);
+            LoggerInstance.Msg($"Added {addedSfpCount} shop button(s). Layout is fitted when the shop opens.");
+        }
+
+        // -----------------------------------------------------------------------
+        // The shop UI is INACTIVE at scene load — Unity's layout system ignores
+        // inactive objects, so every preferred height reads 0 and all positions
+        // are stale editor values until the player actually opens the shop.
+        // Watch for the panel becoming active and fit the layout at that moment.
+        // -----------------------------------------------------------------------
+        private bool _shopPanelWasActive;
+
+        public override void OnUpdate()
+        {
+            var mgm = MainGameManager.instance;
+            var listGo = mgm?.computerShop?.shopItemParent;
+            if (listGo == null) { _shopPanelWasActive = false; return; }
+
+            bool active = listGo.activeInHierarchy;
+            if (active && !_shopPanelWasActive)
+                MelonCoroutines.Start(FitAfterOpen(listGo));
+            _shopPanelWasActive = active;
+        }
+
+        private static IEnumerator FitAfterOpen(GameObject listGo)
+        {
+            // Give Unity two frames to run the first real layout pass on the
+            // freshly activated UI before measuring anything.
+            yield return null;
+            yield return null;
+            if (listGo == null || !listGo.activeInHierarchy) yield break;
+
+            var listRt = listGo.GetComponent<RectTransform>();
+            if (listRt == null) yield break;
+
+            // 1) Give every grid section the height its cells actually need.
+            //    Only grow — vanilla sections keep their editor-authored slack.
+            for (int i = 0; i < listRt.childCount; i++)
+            {
+                var section = listRt.GetChild(i).GetComponent<RectTransform>();
+                if (section == null || !section.gameObject.activeInHierarchy) continue;
+                if (section.GetComponent<GridLayoutGroup>() == null) continue;
+
+                LayoutRebuilder.ForceRebuildLayoutImmediate(section);
+                float pref = LayoutUtility.GetPreferredHeight(section);
+                var sd = section.sizeDelta;
+                if (pref <= sd.y + 0.5f) continue;
+
+                sd.y = pref;
+                section.sizeDelta = sd;
+            }
+
+            // 2) Match the scroll content height to the list's real height so
+            //    the scroll range covers everything (content pivot is at the
+            //    top, so resizing only moves the bottom edge).
+            var scroll  = listGo.GetComponentInParent<ScrollRect>(true);
+            var content = scroll != null ? scroll.content : null;
+            if (content != null)
+            {
+                // shopItemParent is anchored full-stretch to the content, so any
+                // sizeDelta offset (e.g. from a mod growing it additively) makes
+                // it overhang the content half above, half below (centred pivot)
+                // — cutting off the top categories. The design value is 0; the
+                // content height alone sets the size.
+                if (System.Math.Abs(listRt.sizeDelta.y) > 0.5f)
+                {
+                    var lsd = listRt.sizeDelta;
+                    lsd.y = 0f;
+                    listRt.sizeDelta = lsd;
+                }
+
+                LayoutRebuilder.ForceRebuildLayoutImmediate(listRt);
+                float pref = LayoutUtility.GetPreferredHeight(listRt);
+                if (pref > 0f && System.Math.Abs(content.sizeDelta.y - pref) > 0.5f)
+                {
+                    var sd = content.sizeDelta;
+                    sd.y = pref;
+                    content.sizeDelta = sd;
+                    Canvas.ForceUpdateCanvases();
+                }
+            }
         }
 
         private static GameObject RowForButton(System.Collections.Generic.List<GameObject> rows,
@@ -435,24 +510,6 @@ namespace MoreSFPModules
                 moduleName = moduleName.Substring(0, moduleName.Length - speed.Length).TrimEnd();
 
             return $"{quantity} {moduleName} Module Fiber {speed}";
-        }
-
-        private static void ExtendVerticalContainer(GameObject parent, float itemHeight, int addedRows)
-        {
-            if (parent == null || itemHeight <= 0f || addedRows <= 0) return;
-
-            var containerRt = parent.GetComponent<UnityEngine.RectTransform>();
-            if (containerRt == null) return;
-
-            int instanceId = parent.GetInstanceID();
-            ExtendedShopRowsByParent.TryGetValue(instanceId, out int alreadyAddedRows);
-            int rowsToAdd = addedRows - alreadyAddedRows;
-            if (rowsToAdd <= 0) return;
-
-            var sd = containerRt.sizeDelta;
-            sd.y += itemHeight * rowsToAdd;
-            containerRt.sizeDelta = sd;
-            ExtendedShopRowsByParent[instanceId] = addedRows;
         }
 
         private static void EnsureBackplaneTopSpacer(ComputerShop computerShop,
