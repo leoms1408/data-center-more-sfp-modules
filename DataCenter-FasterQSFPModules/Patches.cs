@@ -45,8 +45,9 @@ namespace MoreSFPModules
     // =========================================================================
     // Patch: ComputerShop.ButtonBuyShopItem (Prefix)
     // Adds custom shop items to the cart. The game's regular ButtonBuyShopItem
-    // path silently rejects custom item IDs before it reaches GetPrefabForItem,
-    // so these IDs use the lower-level spawn + ShopCartItem flow directly.
+    // path silently rejects custom item IDs, so these IDs build their
+    // ShopCartItem UI entry directly; the physical item spawns at checkout
+    // through the GetPrefabForItem patch below.
     // =========================================================================
     [HarmonyPatch(typeof(ComputerShop), nameof(ComputerShop.ButtonBuyShopItem))]
     internal static class PatchButtonBuyShopItem
@@ -73,14 +74,19 @@ namespace MoreSFPModules
             return true;
         }
 
+        // Since the shop-cart rework, the cart is quantity-only: ShopCartItem no
+        // longer tracks spawned-item uids (Initialize lost its uid parameter,
+        // AddSpawnedItem became AddOne). Physical items now spawn at checkout via
+        // ComputerShop.SpawnAllPurchasedItems → GetPrefabForItem, which the
+        // PatchGetPrefabForItem prefix below already routes for custom IDs — so
+        // adding to the cart is purely a UI operation.
         private static bool AddCustomItemToCart(ComputerShop shop, int itemID, int price,
                                                 PlayerManager.ObjectInHand itemType,
                                                 string displayName)
         {
-            var prefab = BuildCartPrefab(itemID, itemType);
-            if (prefab == null)
+            if (!IsKnownCustomItem(itemID, itemType))
             {
-                MelonLogger.Error($"No prefab for custom cart itemID={itemID}, type={(int)itemType}.");
+                MelonLogger.Error($"No registry entry for custom cart itemID={itemID}, type={(int)itemType}.");
                 return false;
             }
 
@@ -91,44 +97,12 @@ namespace MoreSFPModules
                 return false;
             }
 
-            // SpawnPhysicalItem returns System.Nullable<int>. Il2Cpp boxes a
-            // nullable as either null or the bare value, so the wrapper's HasValue
-            // can read garbage (typically false) even though the spawn succeeded.
-            // Track the shop's uid counter around the call to recover the real uid.
-            int uidCounterBefore = shop.uniqueID;
-            var spawnedUID = shop.SpawnPhysicalItem(prefab, price, itemType);
-            int uidCounterAfter = shop.uniqueID;
-
-            int uid = -1;
-            if (spawnedUID != null && spawnedUID.HasValue)
-            {
-                uid = spawnedUID.Value;
-            }
-            else if (uidCounterAfter != uidCounterBefore && shop.spawnedItems != null)
-            {
-                // Counter advanced → the game did spawn something. The new uid lies
-                // in [before, after]; older uids are all below that range.
-                for (int c = uidCounterBefore; c <= uidCounterAfter && c - uidCounterBefore < 8; c++)
-                {
-                    if (shop.spawnedItems.ContainsKey(c)) { uid = c; break; }
-                }
-
-                if (uid >= 0)
-                    MelonLogger.Msg($"Recovered uid={uid} via uid counter " +
-                                    $"(Nullable return reported HasValue=false).");
-            }
-
-            if (uid < 0)
-            {
-                LogSpawnFailure(shop, itemID, prefab, uidCounterBefore, uidCounterAfter);
-                return false;
-            }
             var existingCartItem = FindExistingCartItem(shop, itemID, itemType);
             if (existingCartItem != null)
             {
-                existingCartItem.AddSpawnedItem(uid);
+                existingCartItem.AddOne();
                 shop.UpdateCartTotal();
-                MelonLogger.Msg($"Custom cart quantity increased: itemID={itemID}, uid={uid}, " +
+                MelonLogger.Msg($"Custom cart quantity increased: itemID={itemID}, " +
                                 $"quantity={existingCartItem.Quantity}");
                 return true;
             }
@@ -139,47 +113,31 @@ namespace MoreSFPModules
             if (cartItem == null)
             {
                 Object.Destroy(cartObject);
-                shop.RemoveSpawnedItem(uid);
                 MelonLogger.Error("ShopCartItem component missing on cart prefab clone.");
                 return false;
             }
 
             var noCustomColor = new Il2CppSystem.Nullable<Color>();
-            cartItem.Initialize(shop, displayName, itemID, price, itemType, uid, noCustomColor);
+            cartItem.Initialize(shop, displayName, itemID, price, itemType, noCustomColor);
             shop.cartUIItems.Add(cartItem);
             shop.UpdateCartTotal();
 
-            MelonLogger.Msg($"Custom cart item created: itemID={itemID}, uid={uid}, " +
+            MelonLogger.Msg($"Custom cart item created: itemID={itemID}, " +
                             $"quantity={cartItem.Quantity}");
             return true;
         }
 
-        private static void LogSpawnFailure(ComputerShop shop, int itemID, GameObject prefab,
-                                            int counterBefore, int counterAfter)
+        private static bool IsKnownCustomItem(int itemID, PlayerManager.ObjectInHand itemType)
         {
-            var spawns = shop.transformProductItemsSpawns;
-            var inUse = shop.itemsSpawnsInUse;
-
-            string inUseStr = "null";
-            if (inUse != null)
+            if (itemID >= Core.BULK_ID_BASE && itemID < Core.BULK_ID_BASE + ModuleList.All.Length)
             {
-                var sb = new System.Text.StringBuilder();
-                for (int i = 0; i < inUse.Length; i++)
-                {
-                    if (i > 0) sb.Append(',');
-                    sb.Append(inUse[i]);
-                }
-                inUseStr = sb.ToString();
+                int regularID = itemID - Core.BULK_ID_BASE + Core.MOD_ID_BASE;
+                return (int)itemType == 9 && ModuleRegistry.TryGet(regularID, out _);
             }
 
-            MelonLogger.Error(
-                $"SpawnPhysicalItem failed for custom itemID={itemID}: " +
-                $"uidCounter {counterBefore}->{counterAfter}, " +
-                $"spawnPoints={(spawns != null ? spawns.Length.ToString() : "null")}, " +
-                $"spawnsInUse=[{inUseStr}], " +
-                $"spawnedItems={(shop.spawnedItems != null ? shop.spawnedItems.Count.ToString() : "null")}, " +
-                $"prefab='{prefab.name}' activeSelf={prefab.activeSelf} " +
-                $"activeInHierarchy={prefab.activeInHierarchy}");
+            // ObjectInHand.SFPBox == 9, ObjectInHand.SFPModule == 8
+            return ((int)itemType == 9 || (int)itemType == 8) &&
+                   ModuleRegistry.TryGet(itemID, out _);
         }
 
         private static ShopCartItem FindExistingCartItem(ComputerShop shop, int itemID,
@@ -197,35 +155,6 @@ namespace MoreSFPModules
             return null;
         }
 
-        private static GameObject BuildCartPrefab(int itemID, PlayerManager.ObjectInHand itemType)
-        {
-            var mgm = MainGameManager.instance;
-            if (mgm == null) return null;
-
-            Transform templateParent = Core.TemplateHolder != null
-                ? Core.TemplateHolder.transform
-                : null;
-
-            if (itemID >= Core.BULK_ID_BASE &&
-                itemID < Core.BULK_ID_BASE + ModuleList.All.Length)
-            {
-                int regularID = itemID - Core.BULK_ID_BASE + Core.MOD_ID_BASE;
-                if (!ModuleRegistry.TryGet(regularID, out var bulkEntry)) return null;
-                if ((int)itemType != 9) return null;
-
-                MelonCoroutines.Start(Core.BulkUpgradeScanner());
-                return Core.BuildBulkBoxPrefab(mgm, itemID, bulkEntry, templateParent);
-            }
-
-            if (!ModuleRegistry.TryGet(itemID, out var entry)) return null;
-
-            if ((int)itemType == 9)
-                return Core.BuildBoxPrefab(mgm, itemID, entry, templateParent);
-            if ((int)itemType == 8)
-                return Core.BuildModulePrefab(mgm, itemID, entry, templateParent);
-
-            return null;
-        }
     }
 
     // =========================================================================

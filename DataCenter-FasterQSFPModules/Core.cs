@@ -6,7 +6,7 @@ using UnityEngine.UI;
 using System.Collections;
 using System.Collections.Generic;
 
-[assembly: MelonInfo(typeof(MoreSFPModules.Core), "FasterQSFPModules", "1.0.12", "leoms1408")]
+[assembly: MelonInfo(typeof(MoreSFPModules.Core), "FasterQSFPModules", "1.0.13", "leoms1408")]
 [assembly: MelonGame("Waseku", "Data Center")]
 
 namespace MoreSFPModules
