@@ -6,7 +6,7 @@ using UnityEngine.UI;
 using System.Collections;
 using System.Collections.Generic;
 
-[assembly: MelonInfo(typeof(MoreSFPModules.Core), "FasterQSFPModules", "1.0.13", "leoms1408")]
+[assembly: MelonInfo(typeof(MoreSFPModules.Core), "FasterQSFPModules", "1.0.14", "leoms1408")]
 [assembly: MelonGame("Waseku", "Data Center")]
 
 namespace MoreSFPModules
@@ -270,6 +270,17 @@ namespace MoreSFPModules
             }
 
             return clone;
+        }
+
+        // -----------------------------------------------------------------------
+        // Runs after every mod's OnInitializeMelon, so other mods' assemblies
+        // (e.g. Cart Item Stacker) are guaranteed loaded. Applies the optional
+        // cross-mod compatibility patches; each is self-isolating and no-ops
+        // when the target mod isn't present.
+        // -----------------------------------------------------------------------
+        public override void OnLateInitializeMelon()
+        {
+            CartStackerCompat.Apply(HarmonyInstance);
         }
 
         // -----------------------------------------------------------------------

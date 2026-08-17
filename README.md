@@ -24,6 +24,10 @@ This mod adds faster QSFP modules to Data Center.
 - **Color-coded modules** — each tier gets its own tint so you can tell them apart at a glance
 - **Save/load persistent** — modules installed in switch ports survive game restarts
 
+## Compatibility
+
+- **[Cart Item Stacker](https://github.com/Gamareth/DataCenter-CartItemStacker)** — fully supported. Custom QSFP boxes (including 32× boxes) stack on the trolley and rehydrate on save-load like vanilla QSFP+ trays, and cart-wide module insertion works with custom modules. No load order requirement; the compatibility patch activates automatically only when Cart Item Stacker is present.
+
 ## Requirements
 
 - [MelonLoader](https://melonwiki.xyz/) v0.7.2 or newer
